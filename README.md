@@ -177,14 +177,9 @@ Re-running the `site.yml` playbook after bumping `k3s_version` performs the same
 ansible-playbook playbooks/site.yml -i inventory.yml -e k3s_server_serial=1
 ```
 
-By default `site.yml` restarts k3s on every server and agent on every run. Set `k3s_restart_on_change: true` to restart k3s on a node only when one of these happened since `site.yml` last restarted it:
+`site.yml` restarts k3s on a node only when the k3s binary, the service file, the service environment file, `config.yaml` or `registries.yaml` changed since `site.yml` last restarted it, so a re-run that changes nothing leaves k3s running. An agent also restarts when the first server restarted because its files changed, since agents read part of their configuration, such as the flannel backend, from the servers only when they start.
 
-- its k3s binary, service file, environment file, `config.yaml` or `registries.yaml` changed;
-- k3s was restarted by something else, for example `upgrade.yml`, a rollback or a reboot.
-
-`site.yml` records what k3s was started with in `/etc/rancher/k3s/k3s-ansible-restart.state`. A node without that file, for example on the first run with the variable set, is restarted.
-
-The dedicated `upgrade.yml` playbook remains available and unchanged.
+Each node keeps the fingerprint of those files in `/etc/rancher/k3s/k3s-ansible-restart.state` and is restarted when the file is missing: on the first run on a node set up by an older `k3s-ansible`, and on the first `site.yml` run after `upgrade.yml`, which deletes it. On a multi-server cluster add `-e k3s_server_serial=1` to those runs. To make the next run restart a node, delete the file on it, for example after a manual rollback or after changing a file not listed here. Deleting it on the first server, or resetting that server, does not restart the agents: delete it on them too.
 
 ## Airgap Install
 

@@ -1,0 +1,61 @@
+---
+# Compared with the fingerprint recorded at the last restart rather than notifying a handler, so a
+# binary staged by the airgap role or a change left by a failed run still restarts K3s.
+- name: Fingerprint the k3s binary and service file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+    follow: true
+  loop:
+    - "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}/k3s"
+    - "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s-agent.service', '/etc/init.d/k3s-agent') }}"
+  register: k3s_agent_restart_installed
+
+- name: Fingerprint the environment, config and registries files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+    follow: true
+  loop:
+    - "{{ k3s_agent_env_file }}"
+    - /etc/rancher/k3s/config.yaml
+    - /etc/rancher/k3s/registries.yaml
+  register: k3s_agent_restart_files
+
+- name: Read the fingerprint recorded when site.yml last restarted the K3s agent
+  ansible.builtin.slurp:
+    src: /etc/rancher/k3s/k3s-ansible-restart.state
+  register: k3s_agent_restart_recorded
+  failed_when: false
+
+# An agent reads part of its configuration, such as the flannel backend, from the server only when
+# it starts, so it also restarts when the first server was restarted on changed files. Read from
+# the server, not hostvars, so that a --limit run is covered.
+- name: Read the fingerprint the first server runs with
+  when: (groups[server_group] | default([]) | length) > 0
+  ansible.builtin.slurp:
+    src: /etc/rancher/k3s/k3s-ansible-restart.state
+  # delegate_to is templated even when the task is skipped, so it needs a value without servers.
+  delegate_to: "{{ groups[server_group] | default([]) | first | default(inventory_hostname) }}"
+  register: k3s_agent_restart_server_recorded
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Decide whether the K3s agent needs a restart
+  ansible.builtin.set_fact:
+    k3s_agent_restart_fingerprint: "{{ _fingerprint }}"
+    k3s_agent_restart_needed: "{{ not _binary_and_unit_seen or _fingerprint != (k3s_agent_restart_recorded.content | default('') | b64decode | trim) }}"
+  vars:
+    _server_fingerprint: "{{ k3s_agent_restart_server_recorded.content | default('') | b64decode | trim | default('absent', true) }}"
+    _stats: "{{ k3s_agent_restart_installed.results + k3s_agent_restart_files.results }}"
+    _fingerprint: "{{ _stats | map(attribute='stat.checksum', default='absent') | join(' ') }} {{ _server_fingerprint }}"
+    # The install script always creates both: a missing one means we look in the wrong place.
+    _binary_and_unit_seen: "{{ k3s_agent_restart_installed.results | map(attribute='stat.exists') is all }}"
+
+# If the run stops before the new fingerprint is recorded, the next run finds none and restarts,
+# even if the files were put back.
+- name: Clear the recorded fingerprint before restarting the K3s agent
+  when: k3s_agent_restart_needed
+  ansible.builtin.file:
+    path: /etc/rancher/k3s/k3s-ansible-restart.state
+    state: absent

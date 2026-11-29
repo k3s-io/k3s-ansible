@@ -212,8 +212,24 @@ jobs:
         run: |
           printf "    server_config_yaml: |\n      node-label: foo=bar\n" >> tests/${{ matrix.inventory }}.yml
 
-      - name: Run site Playbook again to apply new server args
-        run: ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml
+      # An agent reads part of its configuration from the server only when it starts, so a server
+      # restart on changed files restarts the agent too. A restart changes the systemd InvocationID,
+      # and on OpenRC the supervisor's pid.
+      - name: Run site Playbook again to apply new server args and verify the agent restarted
+        run: |
+          if [ "${{ matrix.service_mgr }}" = systemd ]; then
+            instance() { docker exec $1 systemctl show -p InvocationID --value $2; }
+          else
+            instance() { docker exec $1 cat /var/run/$2.pid; }
+          fi
+          before=$(instance agent-node k3s-agent)
+          echo "agent-node instance before: $before"
+          test -n "$before"
+          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml
+          after=$(instance agent-node k3s-agent)
+          echo "agent-node instance after:  $after"
+          test -n "$after"
+          test "$before" != "$after"
 
       - name: Wait for all deployments to be ready
         run: |
@@ -245,41 +261,26 @@ jobs:
           done
           exit 1
 
-      # With k3s_restart_on_change, a re-run that changes nothing must not
-      # restart k3s, and a restart outside site.yml or a config change must
-      # still make site.yml restart it.
-      - name: Run site Playbook with k3s_restart_on_change to record the fingerprint
-        if: matrix.service_mgr == 'systemd'
-        run: ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml -e k3s_restart_on_change=true
-
-      - name: Run site Playbook again and verify k3s was not restarted
-        if: matrix.service_mgr == 'systemd'
+      - name: Run site Playbook again and verify K3s was not restarted
         run: |
-          before_server=$(docker exec server-node systemctl show -p InvocationID --value k3s)
-          before_agent=$(docker exec agent-node systemctl show -p InvocationID --value k3s-agent)
-          test -n "$before_server" && test -n "$before_agent"
-          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml -e k3s_restart_on_change=true
-          test "$before_server" = "$(docker exec server-node systemctl show -p InvocationID --value k3s)"
-          test "$before_agent" = "$(docker exec agent-node systemctl show -p InvocationID --value k3s-agent)"
-
-      - name: Restart k3s outside site.yml and verify site.yml restarts it once more
-        if: matrix.service_mgr == 'systemd'
-        run: |
-          docker exec server-node systemctl restart k3s
-          before_server=$(docker exec server-node systemctl show -p InvocationID --value k3s)
+          if [ "${{ matrix.service_mgr }}" = systemd ]; then
+            instance() { docker exec $1 systemctl show -p InvocationID --value $2; }
+          else
+            instance() { docker exec $1 cat /var/run/$2.pid; }
+          fi
+          before_server=$(instance server-node k3s)
+          before_agent=$(instance agent-node k3s-agent)
+          echo "server-node instance before: $before_server"
+          echo "agent-node instance before:  $before_agent"
           test -n "$before_server"
-          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml -e k3s_restart_on_change=true
-          test "$before_server" != "$(docker exec server-node systemctl show -p InvocationID --value k3s)"
-
-      - name: Change the server config and verify k3s was restarted
-        if: matrix.service_mgr == 'systemd'
-        run: |
-          before_server=$(docker exec server-node systemctl show -p InvocationID --value k3s)
-          test -n "$before_server"
-          sed -i "s/node-label: foo=bar/node-label: foo=baz/" tests/${{ matrix.inventory }}.yml
-          grep -q "node-label: foo=baz" tests/${{ matrix.inventory }}.yml
-          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml -e k3s_restart_on_change=true
-          test "$before_server" != "$(docker exec server-node systemctl show -p InvocationID --value k3s)"
+          test -n "$before_agent"
+          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml
+          after_server=$(instance server-node k3s)
+          after_agent=$(instance agent-node k3s-agent)
+          echo "server-node instance after:  $after_server"
+          echo "agent-node instance after:   $after_agent"
+          test "$before_server" = "$after_server"
+          test "$before_agent" = "$after_agent"
 
       - name: Debug nodes/pods on failure
         if: failure()
@@ -466,19 +467,22 @@ jobs:
           done
           exit 1
 
-      # With k3s_restart_on_change, a site.yml re-run that changes nothing must
-      # not restart k3s on any of the joined servers.
-      - name: Run site Playbook with k3s_restart_on_change on the HA servers
+      # No k3s_server_serial: a re-run that changes nothing restarts no server.
+      - name: Run site Playbook again and verify no server was restarted
         run: |
-          ansible-playbook playbooks/site.yml -i tests/ha.yml -e k3s_server_serial=1 -e k3s_restart_on_change=true
           for SERVER in $SERVERS; do
-            docker exec $SERVER systemctl show -p InvocationID --value k3s > /tmp/$SERVER.id
-            test -s /tmp/$SERVER.id
+            instance=$(docker exec $SERVER systemctl show -p InvocationID --value k3s)
+            echo "$SERVER instance before: $instance"
+            test -n "$instance"
+            before="$before $SERVER=$instance"
           done
-          ansible-playbook playbooks/site.yml -i tests/ha.yml -e k3s_server_serial=1 -e k3s_restart_on_change=true
+          ansible-playbook playbooks/site.yml -i tests/ha.yml
           for SERVER in $SERVERS; do
-            test "$(cat /tmp/$SERVER.id)" = "$(docker exec $SERVER systemctl show -p InvocationID --value k3s)"
+            instance=$(docker exec $SERVER systemctl show -p InvocationID --value k3s)
+            echo "$SERVER instance after:  $instance"
+            after="$after $SERVER=$instance"
           done
+          test "$before" = "$after"
 
       - name: Debug nodes/pods on failure
         if: failure()
