@@ -18,6 +18,13 @@
 - name: Update node only if needed
   when: k3s_upgrade_current_version is version(k3s_version, '<=')
   block:
+    # Make the next site.yml restart K3s: this block changes and restarts it without recording
+    # a fingerprint.
+    - name: Clear the fingerprint site.yml recorded
+      ansible.builtin.file:
+        path: /etc/rancher/k3s/k3s-ansible-restart.state
+        state: absent
+
     - name: Stage airgap artifacts for upgrade
       when: airgap_dir is defined
       ansible.builtin.include_role:

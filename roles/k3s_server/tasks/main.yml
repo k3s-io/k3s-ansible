@@ -173,12 +173,22 @@
       ansible.builtin.systemd:
         daemon_reload: true
 
+    - name: Check whether the K3s service needs a restart
+      ansible.builtin.include_tasks: restart_needed.yml
+
     - name: Enable and start K3s service
       when: not ansible_check_mode
       ansible.builtin.service:
         name: k3s
-        state: restarted
+        state: "{{ k3s_server_restart_needed | ternary('restarted', 'started') }}"
         enabled: true
+
+    - name: Record the fingerprint the K3s service now runs with
+      when: not ansible_check_mode
+      ansible.builtin.copy:
+        content: "{{ k3s_server_restart_fingerprint }}\n"
+        dest: /etc/rancher/k3s/k3s-ansible-restart.state
+        mode: "0600"
 
     - name: Pause to allow first server startup
       when: (groups[server_group] | length) > 1
@@ -301,23 +311,15 @@
       ansible.builtin.systemd:
         daemon_reload: true
 
-    # Always restart a joined server so a re-run of site.yml — whether it only
-    # bumped k3s_version or changed config — brings it onto the new runtime, the
-    # same way the first server above always restarts. On a multi-server cluster
-    # set k3s_server_serial to 1 so the servers restart one at a time (see README).
-    - name: Restart K3s service
-      when:
-        - ansible_facts.services['k3s.service'] is defined
-        - ansible_facts.services['k3s.service'].state == 'running'
-      ansible.builtin.service:
-        name: k3s
-        state: restarted
+    - name: Check whether the K3s service needs a restart
+      ansible.builtin.include_tasks: restart_needed.yml
 
+    # Without k3s_server_serial=1 the joined servers restart together and embedded etcd can lose quorum (see README).
     - name: Enable and start K3s service
-      when: ansible_facts.services['k3s.service'] is not defined or ansible_facts.services['k3s.service'].state != 'running'
+      when: not ansible_check_mode
       ansible.builtin.service:
         name: k3s
-        state: started
+        state: "{{ k3s_server_restart_needed | ternary('restarted', 'started') }}"
         enabled: true
 
     - name: Verify that the servers started so far joined
@@ -332,6 +334,15 @@
       retries: 20
       delay: 10
       changed_when: false
+
+    # Recorded after the join check, so a restarted server that failed to join is restarted
+    # again on the next run.
+    - name: Record the fingerprint the K3s service now runs with
+      when: not ansible_check_mode
+      ansible.builtin.copy:
+        content: "{{ k3s_server_restart_fingerprint }}\n"
+        dest: /etc/rancher/k3s/k3s-ansible-restart.state
+        mode: "0600"
 
 - name: Wait for control plane to be ready
   run_once: true

@@ -48,14 +48,15 @@
     _install_envs: "{{ extra_install_envs | default({}) | combine(_base_envs) }}"
   changed_when: true
 
+- name: Make config directory
+  ansible.builtin.file:
+    path: "/etc/rancher/k3s"
+    mode: "0755"
+    state: directory
+
 - name: Setup optional config file
   when: agent_config_yaml is defined
   block:
-    - name: Make config directory
-      ansible.builtin.file:
-        path: "/etc/rancher/k3s"
-        mode: "0755"
-        state: directory
     - name: Copy config values
       # noqa var-naming[no-role-prefix]
       ansible.builtin.copy:
@@ -95,13 +96,19 @@
   loop:
     - "K3S_TOKEN={{ token }}"
 
-# Always restart so a re-run of site.yml — whether it changed the agent config
-# or bumped k3s_version — reliably brings the agent onto the new state. The
-# install script leaves the service stopped (INSTALL_K3S_SKIP_START), so a plain
-# restart also covers the first install.
+- name: Check whether the K3s agent needs a restart
+  ansible.builtin.include_tasks: restart_needed.yml
+
 - name: Enable and start K3s agent
   when: not ansible_check_mode
   ansible.builtin.service:
     name: k3s-agent
-    state: restarted
+    state: "{{ k3s_agent_restart_needed | ternary('restarted', 'started') }}"
     enabled: true
+
+- name: Record the fingerprint the K3s agent now runs with
+  when: not ansible_check_mode
+  ansible.builtin.copy:
+    content: "{{ k3s_agent_restart_fingerprint }}\n"
+    dest: /etc/rancher/k3s/k3s-ansible-restart.state
+    mode: "0600"

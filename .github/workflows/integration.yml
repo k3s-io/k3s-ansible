@@ -212,8 +212,24 @@ jobs:
         run: |
           printf "    server_config_yaml: |\n      node-label: foo=bar\n" >> tests/${{ matrix.inventory }}.yml
 
-      - name: Run site Playbook again to apply new server args
-        run: ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml
+      # An agent reads part of its configuration from the server only when it starts, so a server
+      # restart on changed files restarts the agent too. A restart changes the systemd InvocationID,
+      # and on OpenRC the supervisor's pid.
+      - name: Run site Playbook again to apply new server args and verify the agent restarted
+        run: |
+          if [ "${{ matrix.service_mgr }}" = systemd ]; then
+            instance() { docker exec $1 systemctl show -p InvocationID --value $2; }
+          else
+            instance() { docker exec $1 cat /var/run/$2.pid; }
+          fi
+          before=$(instance agent-node k3s-agent)
+          echo "agent-node instance before: $before"
+          test -n "$before"
+          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml
+          after=$(instance agent-node k3s-agent)
+          echo "agent-node instance after:  $after"
+          test -n "$after"
+          test "$before" != "$after"
 
       - name: Wait for all deployments to be ready
         run: |
@@ -244,6 +260,27 @@ jobs:
             fi
           done
           exit 1
+
+      - name: Run site Playbook again and verify K3s was not restarted
+        run: |
+          if [ "${{ matrix.service_mgr }}" = systemd ]; then
+            instance() { docker exec $1 systemctl show -p InvocationID --value $2; }
+          else
+            instance() { docker exec $1 cat /var/run/$2.pid; }
+          fi
+          before_server=$(instance server-node k3s)
+          before_agent=$(instance agent-node k3s-agent)
+          echo "server-node instance before: $before_server"
+          echo "agent-node instance before:  $before_agent"
+          test -n "$before_server"
+          test -n "$before_agent"
+          ansible-playbook playbooks/site.yml -i tests/${{ matrix.inventory }}.yml
+          after_server=$(instance server-node k3s)
+          after_agent=$(instance agent-node k3s-agent)
+          echo "server-node instance after:  $after_server"
+          echo "agent-node instance after:   $after_agent"
+          test "$before_server" = "$after_server"
+          test "$before_agent" = "$after_agent"
 
       - name: Debug nodes/pods on failure
         if: failure()
@@ -429,6 +466,23 @@ jobs:
             fi
           done
           exit 1
+
+      # No k3s_server_serial: a re-run that changes nothing restarts no server.
+      - name: Run site Playbook again and verify no server was restarted
+        run: |
+          for SERVER in $SERVERS; do
+            instance=$(docker exec $SERVER systemctl show -p InvocationID --value k3s)
+            echo "$SERVER instance before: $instance"
+            test -n "$instance"
+            before="$before $SERVER=$instance"
+          done
+          ansible-playbook playbooks/site.yml -i tests/ha.yml
+          for SERVER in $SERVERS; do
+            instance=$(docker exec $SERVER systemctl show -p InvocationID --value k3s)
+            echo "$SERVER instance after:  $instance"
+            after="$after $SERVER=$instance"
+          done
+          test "$before" = "$after"
 
       - name: Debug nodes/pods on failure
         if: failure()
