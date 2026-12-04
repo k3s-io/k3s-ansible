@@ -1,5 +1,23 @@
 # `k3s-ansible` changelog (`k3s.orchestration`)
 
+## 1.3.0
+
+### PRs Merged
+
+- feat: restart k3s only when its files changed (#575)
+- Bump actions/setup-python from 6.3.0 to 7.0.0 in the action-deps group (#553)
+- feat: make the server config file mode configurable (#561)
+- feat: roll the servers one at a time and wait for each to serve again (#562)
+- fix: only open etcd firewall ports for embedded datastore (#567)
+- fix: fall back to localhost when api_endpoint is unreachable (#558)
+- Remove Private Registry from README extra features (#569)
+- Add missing ansible.utils req to galaxy (#572)
+- Bump actions/setup-python from 7.0.0 to 7.1.0 in the action-deps group (#571)
+
+For a full list of commits see [diff between 1.2.2 and 1.3.0](https://github.com/k3s-io/k3s-ansible/compare/1.2.2...1.3.0).
+
+Thanks to all community contributors including: Kris (@kristofer-atlas), Muma (@satoru260), Mustafa (@MooseStack), Sergey (@EremeykinS)!
+
 ## 1.2.2
 
 ### PRs Merged
@@ -17,7 +35,7 @@
 
 For a full list of commits see [diff between 1.2.1 and 1.2.2](https://github.com/k3s-io/k3s-ansible/compare/1.2.1...1.2.2).
 
-Thanks to all community contributors including: Archy, Ian Lewis, Aleksei Sviridkin, Stéphane Este-Gracias, Matthew Bathe!
+Thanks to all community contributors including: Archy (@archy-rock3t-cloud), Ian (@ianlewis), Aleksei (@lexfrei), Stéphane (@sestegra), Matthew (@mbathe19)!
 
 ## 1.2.1
 
@@ -30,7 +48,7 @@ Thanks to all community contributors including: Archy, Ian Lewis, Aleksei Svirid
 
 For a full list of commits see [diff between 1.2.0 and 1.2.1](https://github.com/k3s-io/k3s-ansible/compare/1.2.0...1.2.1).
 
-Thanks to all community contributors including: Chris Wayne, Jonathan Cremin, Rémi Paulmier, shadow1runner!
+Thanks to all community contributors including: Chris (@cwayne18), Jonathan (@kudos), Rémi (@shtouff), @shadow1runner!
 
 ## 1.2.0
 
@@ -60,7 +78,7 @@ Thanks to all community contributors including: Chris Wayne, Jonathan Cremin, R�
 
 For a full list of commits see [diff between 1.1.1 and 1.2.0](https://github.com/k3s-io/k3s-ansible/compare/1.1.1...1.2.0).
 
-Thanks to all community contributors including: cioionut, gillouche, jon-stumpf, knpwrs, laszlojau, lexfrei, morgaesis, paulkarabilo, ppascente!
+Thanks to all community contributors including: Ionut (@cioionut), Gilles (@gillouche), Jon (@jon-stumpf), Ken (@knpwrs), laszlojau (@laszlojau), Aleksei (@lexfrei), Mörgæsis (@morgaesis), Pavlo (@paulkarabilo), ppascente (@ppascente)!
 
 ## 1.1.1
 
