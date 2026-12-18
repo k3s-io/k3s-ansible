@@ -156,7 +156,7 @@ K3s reads the file as root, so `0600` is the safe floor: no other account needs 
 
 ## Upgrading
 
-A playbook is provided to upgrade K3s on all nodes in the cluster. To use it, update `k3s_version` with the desired version in `inventory.yml` and run one of the following commands. Again, the syntax is slightly different depending on whether you installed `k3s-ansible` with `ansible-galaxy` or if you run the playbook from within the cloned git repository:
+A playbook is provided to upgrade K3s on all nodes in the cluster. To use it, update `k3s_version` with the desired version in `inventory.yml` and run one of the following commands. `k3s_version` may be an exact release such as `v1.37.4+k3s1` or a K3s release channel such as `stable` or `v1.37`; channel values are resolved to the latest exact release before installing or upgrading. Again, the syntax is slightly different depending on whether you installed `k3s-ansible` with `ansible-galaxy` or if you run the playbook from within the cloned git repository:
 
 
 *Installed with ansible-galaxy*

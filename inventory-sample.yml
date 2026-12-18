@@ -13,6 +13,7 @@ k3s_cluster:
   vars:
     ansible_port: 22
     ansible_user: debian
+    # An exact release (v1.31.12+k3s1) or a K3s release channel (stable, v1.37)
     k3s_version: v1.31.12+k3s1
     # The token should be a random string of reasonable length. You can generate
     # one with the following commands:

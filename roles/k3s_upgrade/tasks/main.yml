@@ -7,6 +7,48 @@
   changed_when: false
   check_mode: false
 
+# k3s_version may be a release channel such as "stable" or "v1.37". Resolve it to the
+# exact release so version checks use the version actually installed.
+- name: Look up K3s release channels
+  when: k3s_version is not regex('^v?[0-9]+\.[0-9]+\.[0-9]+')
+  ansible.builtin.uri:
+    url: https://update.k3s.io/v1-release/channels
+    body_format: json
+    return_content: true
+  register: k3s_upgrade_release_channels
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Set resolved K3s release version
+  ansible.builtin.set_fact:
+    k3s_upgrade_resolved_version: >-
+      {{
+        (
+          k3s_upgrade_release_channels.json.data
+          | selectattr('type', 'equalto', 'channel')
+          | selectattr('name', 'equalto', _channel_name)
+          | map(attribute='latest')
+          | list
+          | first
+          | default(k3s_version)
+        )
+        if not (k3s_upgrade_release_channels.skipped | default(false))
+        else k3s_version
+      }}
+  vars:
+    _channel_name: "{{ ('v' ~ k3s_version) if k3s_version is match('^[0-9]') else k3s_version }}"
+
+- name: Set the K3s service name
+  ansible.builtin.set_fact:
+    k3s_upgrade_service_name: >-
+      {{
+        ('k3s-' ~ extra_install_envs.INSTALL_K3S_NAME)
+        if (extra_install_envs.INSTALL_K3S_NAME | default('', true) | length > 0)
+        else ('k3s' if server_group in group_names else 'k3s-agent')
+      }}
+
 - name: Set k3s installed version
   ansible.builtin.set_fact:
     k3s_upgrade_current_version: "{{ k3s_upgrade_version_output.stdout_lines[0].split(' ')[2] }}"
@@ -16,7 +58,7 @@
 #   - the installed version of K3s on the nodes is older than the requested version in ansible vars
 #   - the installed version equals the requested version (to apply config changes like extra_server_args/extra_agent_args)
 - name: Update node only if needed
-  when: k3s_upgrade_current_version is version(k3s_version, '<=')
+  when: k3s_upgrade_current_version is version(k3s_upgrade_resolved_version, '<=')
   block:
     # Make the next site.yml restart K3s: this block changes and restarts it without recording
     # a fingerprint.
@@ -37,10 +79,10 @@
     # We must stop the service because we want to modify the service file before starting it again.
     # INSTALL_K3S_SKIP_START does work on upgrades, because the service is already installed and started.
     - name: Stop K3s service
-      when: k3s_upgrade_current_version is version(k3s_version, '<')
+      when: k3s_upgrade_current_version is version(k3s_upgrade_resolved_version, '<')
       ansible.builtin.service:
         state: stopped
-        name: "{{ (server_group in group_names) | ternary('k3s', 'k3s-agent') }}"
+        name: "{{ k3s_upgrade_service_name }}"
 
     # We only save the token if the user did not provide one, leading to an auto-generated token on first install.
     # If you want the actual token value, you need to use the k3s_upgrade_old_token.stdout
@@ -131,7 +173,7 @@
       # even though its valid https://ansible.readthedocs.io/projects/lint/rules/inline-env-var/#correct-code
       # Skip if only reconfiguring (no version change needed)
       when:
-        - k3s_upgrade_current_version is version(k3s_version, '<')
+        - k3s_upgrade_current_version is version(k3s_upgrade_resolved_version, '<')
         - server_group in group_names
       ansible.builtin.command: # noqa inline-env-var
         cmd: /usr/local/bin/k3s-install.sh
@@ -139,7 +181,8 @@
           {{ extra_install_envs
              | combine({
                "INSTALL_K3S_SKIP_START": "true",
-               "INSTALL_K3S_VERSION": k3s_version,
+               "INSTALL_K3S_SYSTEMD_DIR": systemd_dir,
+               "INSTALL_K3S_VERSION": k3s_upgrade_resolved_version,
                "INSTALL_K3S_EXEC": extra_server_args,
              })
              | combine(airgap_dir is defined and {"INSTALL_K3S_SKIP_DOWNLOAD": "true"} or {}) }}
@@ -166,10 +209,10 @@
       environment: "{{ _install_envs }}"
       vars:
         _base_envs:
-          INSTALL_K3S_SKIP_DOWNLOAD: "{{ (airgap_dir is defined or k3s_upgrade_current_version == k3s_version) | ternary('true', 'false') }}"
+          INSTALL_K3S_SKIP_DOWNLOAD: "{{ (airgap_dir is defined or k3s_upgrade_current_version == k3s_upgrade_resolved_version) | ternary('true', 'false') }}"
           INSTALL_K3S_SKIP_START: "true"
           INSTALL_K3S_SYSTEMD_DIR: "{{ systemd_dir }}"
-          INSTALL_K3S_VERSION: "{{ k3s_version }}"
+          INSTALL_K3S_VERSION: "{{ k3s_upgrade_resolved_version }}"
           INSTALL_K3S_EXEC: "agent --server https://{{ api_endpoint | ansible.utils.ipwrap }}:{{ api_port }} {{ extra_agent_args }}"
           K3S_TOKEN: "{{ token if token is defined else k3s_upgrade_old_server_token.stdout }}"
         # We overrides the extra_install_envs with required keys from _base_envs on purpose
@@ -187,10 +230,10 @@
       when: server_group in group_names
       ansible.builtin.service:
         state: restarted
-        name: k3s
+        name: "{{ k3s_upgrade_service_name }}"
 
     - name: Restart K3s service [agent]
       when: agent_group in group_names
       ansible.builtin.service:
         state: restarted
-        name: k3s-agent
+        name: "{{ k3s_upgrade_service_name }}"

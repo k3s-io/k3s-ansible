@@ -10,6 +10,77 @@
   ansible.builtin.set_fact:
     k3s_server_installed_version: "{{ k3s_server_version_output.stdout_lines[0].split(' ')[2] }}"
 
+# k3s_version may be a release channel such as "stable" or "v1.37". Resolve it to the
+# exact release so version checks and install state use the version actually installed.
+- name: Look up K3s release channels
+  when: k3s_version is not regex('^v?[0-9]+\.[0-9]+\.[0-9]+')
+  ansible.builtin.uri:
+    url: https://update.k3s.io/v1-release/channels
+    body_format: json
+    return_content: true
+  register: k3s_server_release_channels
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Set resolved K3s release version
+  ansible.builtin.set_fact:
+    k3s_server_resolved_version: >-
+      {{
+        (
+          k3s_server_release_channels.json.data
+          | selectattr('type', 'equalto', 'channel')
+          | selectattr('name', 'equalto', _channel_name)
+          | map(attribute='latest')
+          | list
+          | first
+          | default(k3s_version)
+        )
+        if not (k3s_server_release_channels.skipped | default(false))
+        else k3s_version
+      }}
+  vars:
+    _channel_name: "{{ ('v' ~ k3s_version) if k3s_version is match('^[0-9]') else k3s_version }}"
+
+- name: Set the K3s server service name
+  ansible.builtin.set_fact:
+    k3s_server_service_name: >-
+      {{
+        ('k3s-' ~ extra_install_envs.INSTALL_K3S_NAME)
+        if (extra_install_envs.INSTALL_K3S_NAME | default('', true) | length > 0)
+        else 'k3s'
+      }}
+
+- name: Set the K3s server service and environment file paths
+  ansible.builtin.set_fact:
+    k3s_server_service_file: >-
+      {{
+        (systemd_dir ~ '/' ~ k3s_server_service_name ~ '.service')
+        if ansible_facts['service_mgr'] == 'systemd'
+        else ('/etc/init.d/' ~ k3s_server_service_name)
+      }}
+    k3s_server_env_file: >-
+      {{
+        (systemd_dir ~ '/' ~ k3s_server_service_name ~ '.service.env')
+        if ansible_facts['service_mgr'] == 'systemd'
+        else ('/etc/rancher/k3s/' ~ k3s_server_service_name ~ '.env')
+      }}
+
+- name: Set the files managed by the K3s server install script
+  ansible.builtin.set_fact:
+    _k3s_server_install_paths:
+      - "{{ _k3s_server_bin_dir }}/k3s"
+      - "{{ k3s_server_service_file }}"
+      - "{{ k3s_server_env_file }}"
+      - /usr/local/bin/k3s-install.sh
+      - "{{ _k3s_server_bin_dir }}/kubectl"
+      - "{{ _k3s_server_bin_dir }}/crictl"
+      - "{{ _k3s_server_bin_dir }}/ctr"
+      - "/etc/logrotate.d/{{ k3s_server_service_name }}"
+  vars:
+    _k3s_server_bin_dir: "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}"
+
 # Limit join checks to completed and current batches during serial installation.
 - name: Count the servers this play has already started
   ansible.builtin.set_fact:
@@ -88,7 +159,7 @@
   when:
     - not ansible_check_mode
     - airgap_dir is undefined
-    - ( k3s_server_version_output.rc != 0 or k3s_server_installed_version is version(k3s_version, '<') )
+    - ( k3s_server_version_output.rc != 0 or k3s_server_installed_version is version(k3s_server_resolved_version, '<') )
   block:
     - name: Download K3s install script
       ansible.builtin.get_url:
@@ -104,9 +175,60 @@
       ansible.builtin.set_fact:
         skip_download: "false"
 
-# We always run the install script, but we skip the download step as needed
+# The install script rewrites its service and environment files every time it runs, so skip it
+# when its inputs and the files it manages are unchanged since the last successful install.
+- name: Compute the K3s server install configuration
+  ansible.builtin.set_fact:
+    _k3s_server_install_config: >-
+      {{
+        {
+          'version': k3s_server_resolved_version,
+          'args': extra_server_args,
+          'envs': extra_install_envs | default({}) | dictsort,
+          'systemd_dir': systemd_dir,
+          'service_mgr': ansible_facts['service_mgr']
+        }
+      }}
+
+- name: Read the recorded K3s server install state
+  ansible.builtin.slurp:
+    src: /etc/rancher/k3s/k3s-ansible-install.state
+  register: k3s_server_install_recorded
+  failed_when: false
+  changed_when: false
+
+- name: Fingerprint the files the K3s server install script manages
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+    follow: true
+  loop: "{{ _k3s_server_install_paths }}"
+  register: k3s_server_install_files
+
+- name: Compute the current K3s server install state
+  ansible.builtin.set_fact:
+    k3s_server_install_state: >-
+      {{
+        {
+          'config': _k3s_server_install_config,
+          'files': k3s_server_install_files.results | map(attribute='stat.checksum', default='absent') | join(' ')
+        } | to_json
+      }}
+
+- name: Decide whether the K3s server install script needs to run
+  ansible.builtin.set_fact:
+    k3s_server_install_needed: >-
+      {{
+        (k3s_server_version_output.rc | default(1)) != 0
+        or k3s_server_installed_version is not defined
+        or k3s_server_installed_version is version(k3s_server_resolved_version, '<')
+        or (k3s_server_install_recorded.content | default('') | b64decode | trim) != (k3s_server_install_state | trim)
+      }}
+
 - name: Run K3s install script
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - k3s_server_install_needed | bool
   # For some reason, ansible-lint thinks using enviroment with command is an error
   # even though its valid https://ansible.readthedocs.io/projects/lint/rules/inline-env-var/#correct-code
   ansible.builtin.command: # noqa inline-env-var
@@ -117,7 +239,8 @@
     _base_envs:
       INSTALL_K3S_SKIP_DOWNLOAD: "{{ skip_download | default('true') }}"
       INSTALL_K3S_SKIP_START: "true"
-      INSTALL_K3S_VERSION: "{{ k3s_version }}"
+      INSTALL_K3S_SYSTEMD_DIR: "{{ systemd_dir }}"
+      INSTALL_K3S_VERSION: "{{ k3s_server_resolved_version }}"
       INSTALL_K3S_EXEC: "{{ extra_server_args }}"
     # We overrides the extra_install_envs with required keys from _base_envs on purpose
     _install_envs: "{{ extra_install_envs | default({}) | combine(_base_envs) }}"
@@ -137,10 +260,6 @@
     path: "~{{ ansible_user }}/.bashrc"
     regexp: '\.\s+<\(k3s completion bash\)'
     line: ". <(k3s completion bash)  # Added by k3s-ansible"
-
-- name: Set k3s server environment file based on init system
-  ansible.builtin.set_fact:
-    k3s_server_env_file: "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s.service.env', '/etc/rancher/k3s/k3s.env') }}"
 
 - name: Add service environment variables
   when: extra_service_envs is defined
@@ -173,13 +292,17 @@
       ansible.builtin.systemd:
         daemon_reload: true
 
+    - name: Record the K3s server install state
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: record_install_state.yml
+
     - name: Check whether the K3s service needs a restart
       ansible.builtin.include_tasks: restart_needed.yml
 
     - name: Enable and start K3s service
       when: not ansible_check_mode
       ansible.builtin.service:
-        name: k3s
+        name: "{{ k3s_server_service_name }}"
         state: "{{ k3s_server_restart_needed | ternary('restarted', 'started') }}"
         enabled: true
 
@@ -311,6 +434,10 @@
       ansible.builtin.systemd:
         daemon_reload: true
 
+    - name: Record the K3s server install state
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: record_install_state.yml
+
     - name: Check whether the K3s service needs a restart
       ansible.builtin.include_tasks: restart_needed.yml
 
@@ -318,7 +445,7 @@
     - name: Enable and start K3s service
       when: not ansible_check_mode
       ansible.builtin.service:
-        name: k3s
+        name: "{{ k3s_server_service_name }}"
         state: "{{ k3s_server_restart_needed | ternary('restarted', 'started') }}"
         enabled: true
 

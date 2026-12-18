@@ -8,7 +8,7 @@
     follow: true
   loop:
     - "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}/k3s"
-    - "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s-agent.service', '/etc/init.d/k3s-agent') }}"
+    - "{{ k3s_agent_service_file }}"
   register: k3s_agent_restart_installed
 
 - name: Fingerprint the environment, config and registries files

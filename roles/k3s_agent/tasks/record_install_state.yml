@@ -1,0 +1,22 @@
+---
+- name: Fingerprint the files the K3s agent install script manages
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+    follow: true
+  loop: "{{ _k3s_agent_install_paths }}"
+  register: k3s_agent_install_recorded_files
+
+- name: Record the K3s agent install state
+  ansible.builtin.copy:
+    content: "{{ _state }}\n"
+    dest: /etc/rancher/k3s/k3s-ansible-install.state
+    mode: "0600"
+  vars:
+    _state: >-
+      {{
+        {
+          'config': _k3s_agent_install_config,
+          'files': k3s_agent_install_recorded_files.results | map(attribute='stat.checksum', default='absent') | join(' ')
+        } | to_json
+      }}
