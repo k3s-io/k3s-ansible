@@ -25,6 +25,21 @@
         path: /etc/rancher/k3s/k3s-ansible-restart.state
         state: absent
 
+    # The install script is needed below even if K3s is already installed. Always
+    # fetch it so a missing or stale script from another role is replaced.
+    - name: Download K3s install script
+      when:
+        - not ansible_check_mode
+        - airgap_dir is undefined
+      ansible.builtin.get_url:
+        url: https://get.k3s.io/
+        timeout: 120
+        dest: /usr/local/bin/k3s-install.sh
+        owner: root
+        group: root
+        mode: "0755"
+        force: true
+
     - name: Stage airgap artifacts for upgrade
       when: airgap_dir is defined
       ansible.builtin.include_role:
