@@ -49,16 +49,53 @@
     mode: "0755"
     state: directory
 
-- name: Set k3s agent environment file based on init system
+- name: Set the K3s agent service name
   ansible.builtin.set_fact:
-    k3s_agent_env_file: "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s-agent.service.env', '/etc/rancher/k3s/k3s-agent.env') }}"
+    k3s_agent_service_name: >-
+      {{
+        ('k3s-' ~ extra_install_envs.INSTALL_K3S_NAME)
+        if (extra_install_envs.INSTALL_K3S_NAME | default('', true) | length > 0)
+        else 'k3s-agent'
+      }}
+
+- name: Set the K3s agent service and environment file paths
+  ansible.builtin.set_fact:
+    k3s_agent_service_file: >-
+      {{
+        (systemd_dir ~ '/' ~ k3s_agent_service_name ~ '.service')
+        if ansible_facts['service_mgr'] == 'systemd'
+        else ('/etc/init.d/' ~ k3s_agent_service_name)
+      }}
+    k3s_agent_env_file: >-
+      {{
+        (systemd_dir ~ '/' ~ k3s_agent_service_name ~ '.service.env')
+        if ansible_facts['service_mgr'] == 'systemd'
+        else ('/etc/rancher/k3s/' ~ k3s_agent_service_name ~ '.env')
+      }}
+
+- name: Set the files managed by the K3s agent install script
+  ansible.builtin.set_fact:
+    _k3s_agent_install_paths:
+      - "{{ _k3s_agent_bin_dir }}/k3s"
+      - "{{ k3s_agent_service_file }}"
+      - "{{ k3s_agent_env_file }}"
+      - /usr/local/bin/k3s-install.sh
+      - "{{ _k3s_agent_bin_dir }}/kubectl"
+      - "{{ _k3s_agent_bin_dir }}/crictl"
+      - "{{ _k3s_agent_bin_dir }}/ctr"
+      - "/etc/logrotate.d/{{ k3s_agent_service_name }}"
+  vars:
+    _k3s_agent_bin_dir: "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}"
 
 # If airgapped, all K3s artifacts are already on the node.
 # We should be downloading and installing the newer version only if we are in one of the following cases :
 #   - we couldn't get k3s installed version in the first task of this role
 #   - the installed version of K3s on the nodes is older than the requested version in ansible vars
 - name: Download artifact only if needed
-  when: not ansible_check_mode and airgap_dir is undefined and ( k3s_agent_version_output.rc != 0 or k3s_agent_installed_version is version(k3s_agent_resolved_version, '<') )
+  when:
+    - not ansible_check_mode
+    - airgap_dir is undefined
+    - ( k3s_agent_version_output.rc != 0 or k3s_agent_installed_version is version(k3s_agent_resolved_version, '<') )
   block:
     - name: Download K3s install script
       ansible.builtin.get_url:
@@ -103,11 +140,7 @@
     path: "{{ item }}"
     checksum_algorithm: sha256
     follow: true
-  loop:
-    - "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}/k3s"
-    - "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s-agent.service', '/etc/init.d/k3s-agent') }}"
-    - "{{ k3s_agent_env_file }}"
-    - /usr/local/bin/k3s-install.sh
+  loop: "{{ _k3s_agent_install_paths }}"
   register: k3s_agent_install_files
 
 - name: Compute the current K3s agent install state
@@ -116,10 +149,7 @@
       {{
         {
           'config': _k3s_agent_install_config,
-          'binary': k3s_agent_install_files.results[0].stat.checksum | default('absent'),
-          'service': k3s_agent_install_files.results[1].stat.checksum | default('absent'),
-          'env': k3s_agent_install_files.results[2].stat.exists | default(false),
-          'script': k3s_agent_install_files.results[3].stat.checksum | default('absent')
+          'files': k3s_agent_install_files.results | map(attribute='stat.checksum', default='absent') | join(' ')
         } | to_json
       }}
 
@@ -151,41 +181,6 @@
     # We overrides the extra_install_envs with required keys from _base_envs on purpose
     _install_envs: "{{ extra_install_envs | default({}) | combine(_base_envs) }}"
   changed_when: true
-
-- name: Fingerprint the files the K3s agent install script manages after installation
-  when:
-    - not ansible_check_mode
-    - k3s_agent_install_needed | bool
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    checksum_algorithm: sha256
-    follow: true
-  loop:
-    - "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}/k3s"
-    - "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s-agent.service', '/etc/init.d/k3s-agent') }}"
-    - "{{ k3s_agent_env_file }}"
-    - /usr/local/bin/k3s-install.sh
-  register: k3s_agent_install_files_after
-
-- name: Record the K3s agent install state
-  when:
-    - not ansible_check_mode
-    - k3s_agent_install_needed | bool
-  ansible.builtin.copy:
-    content: "{{ _state_after }}\n"
-    dest: /etc/rancher/k3s/k3s-ansible-install.state
-    mode: "0600"
-  vars:
-    _state_after: >-
-      {{
-        {
-          'config': _k3s_agent_install_config,
-          'binary': k3s_agent_install_files_after.results[0].stat.checksum | default('absent'),
-          'service': k3s_agent_install_files_after.results[1].stat.checksum | default('absent'),
-          'env': k3s_agent_install_files_after.results[2].stat.exists | default(false),
-          'script': k3s_agent_install_files_after.results[3].stat.checksum | default('absent')
-        } | to_json
-      }}
 
 - name: Setup optional config file
   when: agent_config_yaml is defined
@@ -225,13 +220,17 @@
   loop:
     - "K3S_TOKEN={{ token }}"
 
+- name: Record the K3s agent install state
+  when: not ansible_check_mode
+  ansible.builtin.include_tasks: record_install_state.yml
+
 - name: Check whether the K3s agent needs a restart
   ansible.builtin.include_tasks: restart_needed.yml
 
 - name: Enable and start K3s agent
   when: not ansible_check_mode
   ansible.builtin.service:
-    name: k3s-agent
+    name: "{{ k3s_agent_service_name }}"
     state: "{{ k3s_agent_restart_needed | ternary('restarted', 'started') }}"
     enabled: true
 

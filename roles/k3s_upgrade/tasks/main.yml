@@ -40,6 +40,15 @@
   vars:
     _channel_name: "{{ ('v' ~ k3s_version) if k3s_version is match('^[0-9]') else k3s_version }}"
 
+- name: Set the K3s service name
+  ansible.builtin.set_fact:
+    k3s_upgrade_service_name: >-
+      {{
+        ('k3s-' ~ extra_install_envs.INSTALL_K3S_NAME)
+        if (extra_install_envs.INSTALL_K3S_NAME | default('', true) | length > 0)
+        else ('k3s' if server_group in group_names else 'k3s-agent')
+      }}
+
 - name: Set k3s installed version
   ansible.builtin.set_fact:
     k3s_upgrade_current_version: "{{ k3s_upgrade_version_output.stdout_lines[0].split(' ')[2] }}"
@@ -73,7 +82,7 @@
       when: k3s_upgrade_current_version is version(k3s_upgrade_resolved_version, '<')
       ansible.builtin.service:
         state: stopped
-        name: "{{ (server_group in group_names) | ternary('k3s', 'k3s-agent') }}"
+        name: "{{ k3s_upgrade_service_name }}"
 
     # We only save the token if the user did not provide one, leading to an auto-generated token on first install.
     # If you want the actual token value, you need to use the k3s_upgrade_old_token.stdout
@@ -172,6 +181,7 @@
           {{ extra_install_envs
              | combine({
                "INSTALL_K3S_SKIP_START": "true",
+               "INSTALL_K3S_SYSTEMD_DIR": systemd_dir,
                "INSTALL_K3S_VERSION": k3s_upgrade_resolved_version,
                "INSTALL_K3S_EXEC": extra_server_args,
              })
@@ -220,10 +230,10 @@
       when: server_group in group_names
       ansible.builtin.service:
         state: restarted
-        name: k3s
+        name: "{{ k3s_upgrade_service_name }}"
 
     - name: Restart K3s service [agent]
       when: agent_group in group_names
       ansible.builtin.service:
         state: restarted
-        name: k3s-agent
+        name: "{{ k3s_upgrade_service_name }}"

@@ -43,9 +43,43 @@
   vars:
     _channel_name: "{{ ('v' ~ k3s_version) if k3s_version is match('^[0-9]') else k3s_version }}"
 
-- name: Set k3s server environment file based on init system
+- name: Set the K3s server service name
   ansible.builtin.set_fact:
-    k3s_server_env_file: "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s.service.env', '/etc/rancher/k3s/k3s.env') }}"
+    k3s_server_service_name: >-
+      {{
+        ('k3s-' ~ extra_install_envs.INSTALL_K3S_NAME)
+        if (extra_install_envs.INSTALL_K3S_NAME | default('', true) | length > 0)
+        else 'k3s'
+      }}
+
+- name: Set the K3s server service and environment file paths
+  ansible.builtin.set_fact:
+    k3s_server_service_file: >-
+      {{
+        (systemd_dir ~ '/' ~ k3s_server_service_name ~ '.service')
+        if ansible_facts['service_mgr'] == 'systemd'
+        else ('/etc/init.d/' ~ k3s_server_service_name)
+      }}
+    k3s_server_env_file: >-
+      {{
+        (systemd_dir ~ '/' ~ k3s_server_service_name ~ '.service.env')
+        if ansible_facts['service_mgr'] == 'systemd'
+        else ('/etc/rancher/k3s/' ~ k3s_server_service_name ~ '.env')
+      }}
+
+- name: Set the files managed by the K3s server install script
+  ansible.builtin.set_fact:
+    _k3s_server_install_paths:
+      - "{{ _k3s_server_bin_dir }}/k3s"
+      - "{{ k3s_server_service_file }}"
+      - "{{ k3s_server_env_file }}"
+      - /usr/local/bin/k3s-install.sh
+      - "{{ _k3s_server_bin_dir }}/kubectl"
+      - "{{ _k3s_server_bin_dir }}/crictl"
+      - "{{ _k3s_server_bin_dir }}/ctr"
+      - "/etc/logrotate.d/{{ k3s_server_service_name }}"
+  vars:
+    _k3s_server_bin_dir: "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}"
 
 # Limit join checks to completed and current batches during serial installation.
 - name: Count the servers this play has already started
@@ -168,11 +202,7 @@
     path: "{{ item }}"
     checksum_algorithm: sha256
     follow: true
-  loop:
-    - "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}/k3s"
-    - "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s.service', '/etc/init.d/k3s') }}"
-    - "{{ k3s_server_env_file }}"
-    - /usr/local/bin/k3s-install.sh
+  loop: "{{ _k3s_server_install_paths }}"
   register: k3s_server_install_files
 
 - name: Compute the current K3s server install state
@@ -181,10 +211,7 @@
       {{
         {
           'config': _k3s_server_install_config,
-          'binary': k3s_server_install_files.results[0].stat.checksum | default('absent'),
-          'service': k3s_server_install_files.results[1].stat.checksum | default('absent'),
-          'env': k3s_server_install_files.results[2].stat.exists | default(false),
-          'script': k3s_server_install_files.results[3].stat.checksum | default('absent')
+          'files': k3s_server_install_files.results | map(attribute='stat.checksum', default='absent') | join(' ')
         } | to_json
       }}
 
@@ -212,46 +239,12 @@
     _base_envs:
       INSTALL_K3S_SKIP_DOWNLOAD: "{{ skip_download | default('true') }}"
       INSTALL_K3S_SKIP_START: "true"
+      INSTALL_K3S_SYSTEMD_DIR: "{{ systemd_dir }}"
       INSTALL_K3S_VERSION: "{{ k3s_server_resolved_version }}"
       INSTALL_K3S_EXEC: "{{ extra_server_args }}"
     # We overrides the extra_install_envs with required keys from _base_envs on purpose
     _install_envs: "{{ extra_install_envs | default({}) | combine(_base_envs) }}"
   changed_when: true
-
-- name: Fingerprint the files the K3s server install script manages after installation
-  when:
-    - not ansible_check_mode
-    - k3s_server_install_needed | bool
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    checksum_algorithm: sha256
-    follow: true
-  loop:
-    - "{{ extra_install_envs.INSTALL_K3S_BIN_DIR | default('/usr/local/bin', true) }}/k3s"
-    - "{{ (ansible_facts['service_mgr'] == 'systemd') | ternary(systemd_dir ~ '/k3s.service', '/etc/init.d/k3s') }}"
-    - "{{ k3s_server_env_file }}"
-    - /usr/local/bin/k3s-install.sh
-  register: k3s_server_install_files_after
-
-- name: Record the K3s server install state
-  when:
-    - not ansible_check_mode
-    - k3s_server_install_needed | bool
-  ansible.builtin.copy:
-    content: "{{ _state_after }}\n"
-    dest: /etc/rancher/k3s/k3s-ansible-install.state
-    mode: "0600"
-  vars:
-    _state_after: >-
-      {{
-        {
-          'config': _k3s_server_install_config,
-          'binary': k3s_server_install_files_after.results[0].stat.checksum | default('absent'),
-          'service': k3s_server_install_files_after.results[1].stat.checksum | default('absent'),
-          'env': k3s_server_install_files_after.results[2].stat.exists | default(false),
-          'script': k3s_server_install_files_after.results[3].stat.checksum | default('absent')
-        } | to_json
-      }}
 
 - name: Check if user bashrc exists
   when: ansible_user is defined
@@ -299,13 +292,17 @@
       ansible.builtin.systemd:
         daemon_reload: true
 
+    - name: Record the K3s server install state
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: record_install_state.yml
+
     - name: Check whether the K3s service needs a restart
       ansible.builtin.include_tasks: restart_needed.yml
 
     - name: Enable and start K3s service
       when: not ansible_check_mode
       ansible.builtin.service:
-        name: k3s
+        name: "{{ k3s_server_service_name }}"
         state: "{{ k3s_server_restart_needed | ternary('restarted', 'started') }}"
         enabled: true
 
@@ -437,6 +434,10 @@
       ansible.builtin.systemd:
         daemon_reload: true
 
+    - name: Record the K3s server install state
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: record_install_state.yml
+
     - name: Check whether the K3s service needs a restart
       ansible.builtin.include_tasks: restart_needed.yml
 
@@ -444,7 +445,7 @@
     - name: Enable and start K3s service
       when: not ansible_check_mode
       ansible.builtin.service:
-        name: k3s
+        name: "{{ k3s_server_service_name }}"
         state: "{{ k3s_server_restart_needed | ternary('restarted', 'started') }}"
         enabled: true
 
