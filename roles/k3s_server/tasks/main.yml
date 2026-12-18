@@ -10,10 +10,10 @@
   ansible.builtin.set_fact:
     k3s_server_installed_version: "{{ k3s_server_version_output.stdout_lines[0].split(' ')[2] }}"
 
-# Limit join checks to completed and current batches during serial installation.
+# Limit join checks to server hosts in completed and current batches during serial installation.
 - name: Count the servers this play has already started
   ansible.builtin.set_fact:
-    k3s_server_started_count: "{{ ansible_play_hosts_all.index(ansible_play_batch[-1]) + 1 }}"
+    k3s_server_started_count: "{{ ansible_play_hosts_all[: ansible_play_hosts_all.index(ansible_play_batch[-1]) + 1] | intersect(groups[server_group]) | length }}"
 
 - name: Construct K3s server config
   block:
